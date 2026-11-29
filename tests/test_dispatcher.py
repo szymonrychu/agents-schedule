@@ -612,6 +612,22 @@ def reset_in(hours: int = 2) -> datetime:
     return datetime.now(UTC).replace(microsecond=0) + timedelta(hours=hours)
 
 
+@pytest.mark.parametrize("code", ["usage_quota", "usage_soft_quota"])
+async def test_usage_refusal_holds_run(aconn, pool, client, fake, settings, code):
+    preset = fake.add_preset("default")
+    sched = await add_schedule(aconn, preset.id)
+    run = await add_run(aconn, sched.id)
+    resets = reset_in()
+    fake.refuse_usage(resets, code=code)
+
+    assert await dispatcher.dispatch_once(pool, client, settings)
+
+    got = await runs.get(aconn, run.id)
+    assert (got.status, got.reason, got.attempts) == ("new", code, 0)
+    assert got.not_before == resets + timedelta(seconds=60)
+    assert not fake.sessions
+
+
 async def test_usage_quota_refusal_holds_run(aconn, pool, client, fake, settings):
     preset = fake.add_preset("default")
     sched = await add_schedule(aconn, preset.id)
@@ -719,7 +735,7 @@ async def test_refusal_on_resume_resets_attempts_and_holds(aconn, pool, client, 
 async def test_hold_is_status_guarded(aconn, pool):
     sched = await add_schedule(aconn, uuid.uuid4())
     run = await add_run(aconn, sched.id)  # still `new`, not in-progress
-    assert not await dispatcher.RunsStore(pool).hold(run.id, FIRE + LATER)
+    assert not await dispatcher.RunsStore(pool).hold(run.id, FIRE + LATER, "usage_quota")
     got = await runs.get(aconn, run.id)
     assert (got.status, got.reason, got.not_before) == ("new", None, None)
 

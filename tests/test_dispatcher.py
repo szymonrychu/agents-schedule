@@ -625,24 +625,17 @@ async def test_usage_refusal_holds_run(aconn, pool, client, fake, settings, code
     got = await runs.get(aconn, run.id)
     assert (got.status, got.reason, got.attempts) == ("new", code, 0)
     assert got.not_before == resets + timedelta(seconds=60)
-    assert not fake.sessions
-
-
-async def test_usage_quota_refusal_holds_run(aconn, pool, client, fake, settings):
-    preset = fake.add_preset("default")
-    sched = await add_schedule(aconn, preset.id)
-    run = await add_run(aconn, sched.id)
-    resets = reset_in()
-    fake.refuse_usage(resets)
-
-    assert await dispatcher.dispatch_once(pool, client, settings)
-
-    got = await runs.get(aconn, run.id)
-    assert (got.status, got.reason, got.attempts) == ("new", "usage_quota", 0)
-    assert got.not_before == resets + timedelta(seconds=60)
     assert (got.session_id, got.message_id, got.reuse, got.started_at) == (None, None, None, None)
     assert got.finished_at is None
     assert not fake.sessions
+
+
+async def test_held_run_released_after_not_before(aconn, pool, client, fake, settings):
+    preset = fake.add_preset("default")
+    sched = await add_schedule(aconn, preset.id)
+    run = await add_run(aconn, sched.id)
+    fake.refuse_usage(reset_in())
+    assert await dispatcher.dispatch_once(pool, client, settings)
 
     # held: not claimed before not_before
     assert not await dispatcher.dispatch_once(pool, client, settings)

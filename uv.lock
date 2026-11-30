@@ -5,7 +5,7 @@ requires-python = ">=3.12"
 [[package]]
 name = "agents-common"
 version = "1.0.0"
-source = { git = "https://github.com/szymonrychu/agents-common?rev=feat%2Fs128-entrypoint-overrides#15ad5cdf1c97d69720235cb60b262aa4b68515c3" }
+source = { git = "https://github.com/szymonrychu/agents-common?rev=v1.0.0#7fbf3037eb094ec5671431dd0fc00d9dc9db718c" }
 dependencies = [
     { name = "httpx" },
     { name = "jinja2" },
@@ -40,7 +40,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "agents-common", git = "https://github.com/szymonrychu/agents-common?rev=feat%2Fs128-entrypoint-overrides" },
+    { name = "agents-common", git = "https://github.com/szymonrychu/agents-common?rev=v1.0.0" },
     { name = "croniter", specifier = "==6.2.4" },
     { name = "fastapi" },
     { name = "httpx" },

@@ -19,11 +19,12 @@ Each step is skipped when its id is already recorded, so a restart at any point 
 second session and posts no second prompt. Errors: a missing preset fails `preset_not_found`;
 a refusal fails `orchestrator_refused: <code>`; a transient error keeps the run in progress with
 `attempts + 1`, resumed after a backoff, and fails `orchestrator_unavailable` at
-`SCHED_DISPATCH_MAX_ATTEMPTS`. A usage quota refusal (409 `usage_quota`: the orchestrator's
-Claude usage gate) is neither: `RunsStore.hold` moves the run back to `new` with `not_before`
-at the refusal's `retry_at` (the window reset plus a margin), reason `usage_quota`, attempts 0
-and no session. `runs.claim_next` skips it until then, and its schedule's newer runs wait behind
-it (FIFO), so a fire meanwhile is recorded `ignored previous_running`. It is held again on
+`SCHED_DISPATCH_MAX_ATTEMPTS`. A usage refusal (409 `usage_quota`, the hard limit, or
+`usage_soft_quota`, the weekly soft limit: the orchestrator's Claude usage gate) is neither:
+`RunsStore.hold` moves the run back to `new` with `not_before` at the refusal's `retry_at` (the
+window reset plus a margin), reason the refusal code, attempts 0 and no session.
+`runs.claim_next` skips it until then, and its schedule's newer runs wait behind it (FIFO), so a
+fire meanwhile is recorded `ignored previous_running`. It is held again on
 every further refusal and never fails for it.
 """
 
@@ -110,7 +111,7 @@ class RunsStore:
     async def ignore(self, run_id: uuid.UUID, reason: str) -> bool:
         return await self._move(run_id, "ignored", reason=reason)
 
-    async def hold(self, run_id: uuid.UUID, until: datetime) -> bool:
+    async def hold(self, run_id: uuid.UUID, until: datetime, reason: str) -> bool:
         """Put an in-progress run back to `new`, not claimable before `until`, as if unsent."""
         async with self._pool.connection() as conn:
             return await runs.transition(
@@ -119,7 +120,7 @@ class RunsStore:
                 "in-progress",
                 "new",
                 not_before=until,
-                reason="usage_quota",
+                reason=reason,
                 attempts=0,
                 started_at=None,
                 session_id=None,
@@ -314,8 +315,10 @@ async def _send(  # noqa: C901, PLR0912, PLR0915
         log.warning("run %s: failed: %s", run.id, exc)
     except UsageQuotaRefused as exc:
         until = exc.retry_at(datetime.now(UTC))
-        await store.hold(run.id, until)
-        log.info("run %s: usage quota refused (%s), held until %s", run.id, exc.metric, until)
+        await store.hold(run.id, until, exc.code)
+        log.info(
+            "run %s: usage refused (%s, %s), held until %s", run.id, exc.code, exc.metric, until
+        )
     except OrchestratorUnavailable as exc:
         attempts = run.attempts + 1
         await store.record_attempt(run.id, attempts, settings.dispatch_max_attempts)

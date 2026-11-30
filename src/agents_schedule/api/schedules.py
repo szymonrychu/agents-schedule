@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -17,7 +17,7 @@ from agents_common.orchestrator import (
     OrchestratorClient,
     OrchestratorError,
     OrchestratorUnavailable,
-    Preset,
+    OverridesRefused,
 )
 from fastapi import APIRouter, Header, Request, Response
 
@@ -29,7 +29,6 @@ from agents_schedule.api.schemas import (
     RunView,
     ScheduleIn,
     ScheduleView,
-    SessionOverrides,
 )
 from agents_schedule.db import runs, schedules
 from agents_schedule.prompt import prompt_context
@@ -58,23 +57,20 @@ def _validate_cron(
     return normalised, name, tz
 
 
-def _check_replicas(preset: Preset, overrides: SessionOverrides | None) -> None:
-    """Refuse a replicas override above the preset's ceiling (`max_replicas`, else `replicas`);
-    a preset spec naming neither leaves the orchestrator's defaults to judge at fire time."""
-    if overrides is None or overrides.replicas is None:
-        return
-    ceiling = preset.spec.get("max_replicas") or preset.spec.get("replicas")
-    if ceiling is not None and overrides.replicas > ceiling:
-        raise ApiError(
-            422,
-            "replicas_over_max",
-            f"session_overrides.replicas {overrides.replicas} exceeds the preset maximum {ceiling}",
-        )
-
-
-async def _check_preset(client: OrchestratorClient, preset_id: uuid.UUID) -> Preset:
+async def _check_preset(
+    client: OrchestratorClient,
+    preset_id: uuid.UUID,
+    overrides: dict[str, Any] | None,
+    written_by: Literal["user", "agent"],
+) -> None:
+    """The preset exists and, when set, the overrides pass the orchestrator's check for this
+    writer (an agent write may only tighten limits): a bad binding fails at save, not at fire."""
     try:
-        return await client.get_preset(preset_id)
+        await client.get_preset(preset_id)
+        if overrides is not None:
+            await client.check_overrides(preset_id, overrides, written_by)
+    except OverridesRefused as exc:
+        raise ApiError(exc.status, exc.code, exc.message) from exc
     except NotFound as exc:
         raise ApiError(422, "unknown_preset", f"preset {preset_id} does not exist") from exc
     except OrchestratorUnavailable as exc:
@@ -167,8 +163,10 @@ async def _write(
         templating.validate(data.prompt)
     except templating.TemplateError as exc:
         raise ApiError(422, "invalid_prompt", _prompt_error(vars(exc))) from exc
-    preset = await _check_preset(request.app.state.client, data.preset_id)
-    _check_replicas(preset, data.session_overrides)
+    overrides = data.session_overrides and data.session_overrides.model_dump(exclude_none=True)
+    overrides = overrides or None  # an empty object is no overrides
+    written_by = request.app.state.written_by
+    await _check_preset(request.app.state.client, data.preset_id, overrides, written_by)
     fields = {
         "name": data.name,
         "cron": expr,
@@ -176,9 +174,8 @@ async def _write(
         "preset_id": data.preset_id,
         "prompt": data.prompt,
         "enabled": data.enabled,
-        "session_overrides": data.session_overrides
-        and data.session_overrides.model_dump(exclude_none=True)
-        or None,
+        "session_overrides": overrides,
+        "session_overrides_by": written_by if overrides else None,
     }
     try:
         async with request.app.state.pool.connection() as conn, conn.transaction():

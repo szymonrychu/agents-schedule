@@ -154,3 +154,10 @@ Tagged merged main commit 6cfa955 as annotated tag v0.1.0 (design D14, approval 
 - Markers unit, integration, e2e, live, critical registered with `--strict-markers`. Critical: dispatcher, scheduler, tracker, migrations (cron firing, run tracking, orchestrator dispatch, schema). `mise run test:critical` and CI job `test-critical` run them.
 - Ruff adds C90, PLR0911/0912/0915, RET, ERA (max-complexity 10); baseline is one noqa on `dispatcher._send`.
 - The release job calls the `next-version` console script of agents-common v0.23.0 through pipx; scripts/next_version.py is gone. The chart render task test:chart is gone, lint:chart stays.
+
+## 2026-11-30 - full entrypoint overrides on schedules (S-128 step 4)
+
+- `session_overrides` keeps its name but takes the orchestrator's whole whitelist (replicas, max_replicas, start_prompt, start_prompt_append, model, effort, usage_quota, resources) with extra forbid at every level, so smuggled keys are a 422 here, never dropped. The values are judged by the orchestrator, not duplicated here: `_check_replicas` is gone, save calls `check_overrides` with the writer and maps `OverridesRefused` to the same status and code.
+- Writer comes from the listener, not the request: `create_admin_app` (bearer tokens, reached only through the orchestrator relay) is `agent`, `create_app` (ui allowlist) is `user`; stored in `schedules.session_overrides_by` (migration 0006, NULL when no overrides). Every PUT re-checks and rewrites it, so an agent's full-replace PUT is an agent write and the last writer wins. The view does not expose it.
+- A fire builds `Entrypoint(cron, schedule id, overrides, written_by)`. A refused create (preset tightened after save) is finished failed by agents-common `dispatch` with "<code>: <message>"; the dispatcher only logs it, so it is neither finished twice nor retried.
+- Pin is the agents-common branch feat/s128-entrypoint-overrides until v1.0.0 is released (swap before merge).

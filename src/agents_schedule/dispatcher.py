@@ -42,10 +42,12 @@ from zoneinfo import ZoneInfo
 from agents_common import runs as common_runs
 from agents_common.db import listen
 from agents_common.orchestrator import (
+    Entrypoint,
     NotFound,
     OrchestratorClient,
     OrchestratorError,
     OrchestratorUnavailable,
+    OverridesRefused,
     UsageQuotaRefused,
 )
 from agents_common.templating import TemplateError
@@ -255,9 +257,12 @@ async def _send(  # noqa: C901, PLR0912, PLR0915
         run = dataclasses.replace(run, session_slug=slug)
     assert run.session_slug is not None and run.started_at is not None
 
-    binding = common_runs.PresetBinding(
-        str(schedule.preset_id), schedule.prompt, overrides=schedule.session_overrides
-    )
+    entrypoint = None
+    if schedule.session_overrides and schedule.session_overrides_by:
+        entrypoint = Entrypoint(
+            "cron", str(schedule.id), schedule.session_overrides, schedule.session_overrides_by
+        )
+    binding = common_runs.PresetBinding(str(schedule.preset_id), schedule.prompt, entrypoint)
     assert binding.prompt_template is not None
     fired_at = run.fire_time.astimezone(ZoneInfo(schedule.timezone))
     previous = None
@@ -290,7 +295,7 @@ async def _send(  # noqa: C901, PLR0912, PLR0915
     )
     try:
         reuse = run.reuse
-        if undecided and binding.overrides is None:
+        if undecided and binding.entrypoint is None:
             reuse, target = await _decide_reuse(pool, client, run, binding)
             if reuse is not None:
                 await store.set_reuse(run.id, reuse, target)
@@ -305,7 +310,7 @@ async def _send(  # noqa: C901, PLR0912, PLR0915
             await store.set_reuse(run.id, "fallback", None)
             ref = dataclasses.replace(ref, session_id=None)
         sent = await common_runs.dispatch(
-            client, store, ref, text, marker, overrides=binding.overrides
+            client, store, ref, text, marker, entrypoint=binding.entrypoint
         )
         log.info("run %s: dispatched to session %s", run.id, sent.session_id)
     except _PresetGone:
@@ -319,6 +324,8 @@ async def _send(  # noqa: C901, PLR0912, PLR0915
         log.info(
             "run %s: usage refused (%s, %s), held until %s", run.id, exc.code, exc.metric, until
         )
+    except OverridesRefused as exc:  # runs.dispatch already failed the run with the code
+        log.warning("run %s: overrides refused: %s", run.id, exc)
     except OrchestratorUnavailable as exc:
         attempts = run.attempts + 1
         await store.record_attempt(run.id, attempts, settings.dispatch_max_attempts)

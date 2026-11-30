@@ -212,3 +212,49 @@ async def test_chain_route_rejects_extra_fields(clients, token, fake):
         f"{BASE}/schedules/{sid}/chain", json={**CHAIN, "previous_status": "failed"}, headers=h
     )
     assert bad.status_code == 422, bad.text
+
+
+TIGHT = {"usage_quota": {"five_hour_pct": 30}}
+
+
+async def stored_by(pool, name: str) -> str | None:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_overrides_by FROM schedules WHERE name = %s", (name,)
+        )
+        row = await cur.fetchone()
+    return row[0] if row else "missing"
+
+
+async def test_admin_write_is_agent_and_looser_quota_refused(clients, fake, token, pool):
+    admin, _ = clients
+    data = {**body(fake), "session_overrides": TIGHT}
+    r = await admin.post(f"{BASE}/schedules", json=data, headers=auth(token))
+    assert r.status_code == 201, r.text
+    assert fake.override_checks[-1]["written_by"] == "agent"
+    assert await stored_by(pool, "nightly") == "agent"
+
+    fake.refuse_overrides(403, "override_not_tighter", ["usage_quota"])
+    loose = {**data, "name": "loose", "session_overrides": {"usage_quota": {"five_hour_pct": 99}}}
+    r = await admin.post(f"{BASE}/schedules", json=loose, headers=auth(token))
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "override_not_tighter")
+    assert await stored_by(pool, "loose") == "missing"
+
+
+async def test_ui_write_is_user_and_last_writer_wins(clients, fake, token, pool):
+    admin, ui = clients
+    data = {**body(fake), "session_overrides": TIGHT}
+    r = await ui.post(f"{BASE}/schedules", json=data)
+    assert r.status_code == 201, r.text
+    assert fake.override_checks[-1]["written_by"] == "user"
+    assert await stored_by(pool, "nightly") == "user"
+
+    sid = r.json()["id"]
+    r = await admin.put(f"{BASE}/schedules/{sid}", json=data, headers=auth(token))
+    assert r.status_code == 200, r.text
+    assert fake.override_checks[-1]["written_by"] == "agent"
+    assert await stored_by(pool, "nightly") == "agent"
+
+    r = await ui.put(f"{BASE}/schedules/{sid}", json=body(fake))
+    assert r.status_code == 200, r.text
+    assert await stored_by(pool, "nightly") is None

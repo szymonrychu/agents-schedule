@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+from typing import Literal
 
 from agents_common.orchestrator import OrchestratorClient
 from agents_common.service_gate import ServiceTokenGate
@@ -59,12 +60,16 @@ class SourceAllowlist:
 
 
 def _build_app(
-    settings: Settings, pool: AsyncConnectionPool, client: OrchestratorClient
+    settings: Settings,
+    pool: AsyncConnectionPool,
+    client: OrchestratorClient,
+    written_by: Literal["user", "agent"],
 ) -> FastAPI:
     app = FastAPI(title="agents-schedule", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
     app.state.pool = pool
     app.state.client = client
+    app.state.written_by = written_by  # who writes through this listener
 
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
@@ -105,7 +110,7 @@ def create_app(
     settings: Settings, pool: AsyncConnectionPool, client: OrchestratorClient
 ) -> FastAPI:
     """The ui app: every route behind the source allowlist."""
-    app = _build_app(settings, pool, client)
+    app = _build_app(settings, pool, client, "user")
     app.add_middleware(SourceAllowlist, networks=settings.api_networks())
     return app
 
@@ -117,7 +122,7 @@ def create_admin_app(
     tokens: list[str],
 ) -> FastAPI:
     """The admin app: the same routes behind bearer service tokens instead of the allowlist."""
-    app = _build_app(settings, pool, client)
+    app = _build_app(settings, pool, client, "agent")
     app.include_router(chain.router, prefix=PREFIX)  # admin only: never on the ui app
     app.add_middleware(ServiceTokenGate, tokens=tokens)
     return app

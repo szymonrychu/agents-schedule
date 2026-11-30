@@ -35,8 +35,8 @@ class SessionOverrides(BaseModel):
     max_replicas: int | None = Field(default=None, ge=1)
     start_prompt: str | None = Field(default=None, max_length=16384)
     start_prompt_append: str | None = Field(default=None, max_length=16384)
-    model: str | None = Field(default=None, max_length=200)
-    effort: str | None = Field(default=None, max_length=50)
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+    effort: str | None = Field(default=None, min_length=1, max_length=50)
     usage_quota: UsageQuotaOverride | None = None
     resources: ResourcesOverride | None = None
 

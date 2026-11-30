@@ -589,6 +589,8 @@ async def test_schedule_overrides_round_trip(http, preset):
         {"usage_quota": {"five_hour_pct": 50, "wrapper": 1}},
         {"resources": {"requests": {"gpu": "1"}}},
         {"resources": {"requests": {"cpu": "1"}, "env": {}}},
+        {"model": ""},
+        {"effort": ""},
     ],
     ids=str,
 )
@@ -609,3 +611,43 @@ async def test_empty_overrides_stored_as_null_and_unchecked(http, fake, preset):
     assert r.status_code == 201, r.text
     assert r.json()["session_overrides"] is None
     assert fake.override_checks == []
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [
+        {"usage_quota": {}},
+        {"resources": {"requests": {}, "limits": {}}},
+        {"usage_quota": {}, "resources": {"requests": {}}},
+    ],
+    ids=str,
+)
+async def test_nested_empty_overrides_normalised_to_null(http, fake, preset, empty):
+    r = await http.post(f"{BASE}/schedules", json=body(preset, session_overrides=empty))
+    assert r.status_code == 201, r.text
+    assert r.json()["session_overrides"] is None
+    assert fake.override_checks == []
+
+
+async def test_nested_empties_dropped_beside_real_overrides(http, preset):
+    r = await http.post(
+        f"{BASE}/schedules",
+        json=body(
+            preset,
+            session_overrides={"replicas": 1, "usage_quota": {}, "resources": {"limits": {}}},
+        ),
+    )
+    got = {k: v for k, v in r.json()["session_overrides"].items() if v is not None}
+    assert got == {"replicas": 1}
+
+
+async def test_unknown_preset_with_overrides_is_422(http, preset):
+    data = body(preset, preset_id=str(uuid.uuid4()), session_overrides={"replicas": 1})
+    r = await http.post(f"{BASE}/schedules", json=data)
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "unknown_preset")
+
+
+async def test_overrides_save_makes_one_orchestrator_call(http, fake, preset):
+    r = await http.post(f"{BASE}/schedules", json=body(preset, session_overrides={"replicas": 1}))
+    assert r.status_code == 201, r.text
+    assert len(fake.override_checks) == 1

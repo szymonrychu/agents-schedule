@@ -161,3 +161,12 @@ Tagged merged main commit 6cfa955 as annotated tag v0.1.0 (design D14, approval 
 - Writer comes from the listener, not the request: `create_admin_app` (bearer tokens, reached only through the orchestrator relay) is `agent`, `create_app` (ui allowlist) is `user`; stored in `schedules.session_overrides_by` (migration 0006, NULL when no overrides). Every PUT re-checks and rewrites it, so an agent's full-replace PUT is an agent write and the last writer wins. The view does not expose it.
 - A fire builds `Entrypoint(cron, schedule id, overrides, written_by)`. A refused create (preset tightened after save) is finished failed by agents-common `dispatch` with "<code>: <message>"; the dispatcher only logs it, so it is neither finished twice nor retried.
 - Pin is the agents-common branch feat/s128-entrypoint-overrides until v1.0.0 is released (swap before merge).
+- 2026-11-30 (S-128 review fixes): migration 0006 backfills `session_overrides_by='user'` for legacy
+  overrides (they were sent as manual overrides, judged as user; 'agent' would 403 privileged
+  presets) and adds a CHECK that overrides and writer are both NULL or both set, so the dispatcher
+  has no silent drop path. PUT re-checks overrides (as the current writer, which is then stamped)
+  only when overrides or preset_id changed; unchanged keeps the stored writer and skips the check,
+  so disable/rename works after a preset is tightened and an agent's unrelated edit cannot take over
+  user-written overrides. Nested empties (usage_quota {}, empty resources maps) are dropped; nothing
+  left stores NULL/NULL. With overrides set only check_overrides is called (its NotFound is
+  unknown_preset); get_preset runs only when there are none.

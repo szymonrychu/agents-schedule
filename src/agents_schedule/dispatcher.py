@@ -258,7 +258,7 @@ async def _send(  # noqa: C901, PLR0912, PLR0915
     assert run.session_slug is not None and run.started_at is not None
 
     entrypoint = None
-    if schedule.session_overrides and schedule.session_overrides_by:
+    if schedule.session_overrides is not None and schedule.session_overrides_by is not None:
         entrypoint = Entrypoint(
             "cron", str(schedule.id), schedule.session_overrides, schedule.session_overrides_by
         )

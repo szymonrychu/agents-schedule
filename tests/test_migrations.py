@@ -232,3 +232,26 @@ def test_schedule_chains_constraints_and_cascade(conn):
     assert conn.execute("SELECT next_schedule_id FROM schedule_chains").fetchall() == [(c,)]
     conn.execute("DELETE FROM schedules WHERE id = %s", (a,))
     assert conn.execute("SELECT count(*) FROM schedule_chains").fetchone()[0] == 0
+
+
+def test_overrides_writer_backfilled_and_paired(empty_db_url, settings_for):
+    from importlib import resources
+
+    sql_text = (
+        resources.files("agents_schedule") / "migrations" / "0006_session_overrides_by.sql"
+    ).read_text()
+    migrate(settings_for(empty_db_url))
+    with psycopg.connect(empty_db_url, autocommit=True) as conn:
+        conn.execute("ALTER TABLE schedules DROP CONSTRAINT schedules_overrides_writer_check")
+        legacy = add_schedule(conn, "legacy")
+        add_schedule(conn, "plain")
+        conn.execute(
+            "UPDATE schedules SET session_overrides = '{\"replicas\": 1}' WHERE id = %s", (legacy,)
+        )
+        conn.execute(sql_text)
+        got = dict(conn.execute("SELECT name, session_overrides_by FROM schedules").fetchall())
+        assert got == {"legacy": "user", "plain": None}
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute("UPDATE schedules SET session_overrides_by = 'agent' WHERE name = 'plain'")
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute("UPDATE schedules SET session_overrides_by = NULL WHERE name = 'legacy'")

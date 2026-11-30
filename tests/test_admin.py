@@ -250,7 +250,8 @@ async def test_ui_write_is_user_and_last_writer_wins(clients, fake, token, pool)
     assert await stored_by(pool, "nightly") == "user"
 
     sid = r.json()["id"]
-    r = await admin.put(f"{BASE}/schedules/{sid}", json=data, headers=auth(token))
+    tighter = {**data, "session_overrides": {"usage_quota": {"five_hour_pct": 20}}}
+    r = await admin.put(f"{BASE}/schedules/{sid}", json=tighter, headers=auth(token))
     assert r.status_code == 200, r.text
     assert fake.override_checks[-1]["written_by"] == "agent"
     assert await stored_by(pool, "nightly") == "agent"
@@ -258,3 +259,23 @@ async def test_ui_write_is_user_and_last_writer_wins(clients, fake, token, pool)
     r = await ui.put(f"{BASE}/schedules/{sid}", json=body(fake))
     assert r.status_code == 200, r.text
     assert await stored_by(pool, "nightly") is None
+
+
+async def test_unchanged_overrides_skip_check_and_keep_writer(clients, fake, token, pool):
+    admin, ui = clients
+    data = {**body(fake), "session_overrides": TIGHT}
+    sid = (await ui.post(f"{BASE}/schedules", json=data)).json()["id"]
+    fake.refuse_overrides(403, "override_not_tighter", ["usage_quota"])
+    before = len(fake.override_checks)
+
+    r = await admin.put(
+        f"{BASE}/schedules/{sid}", json={**data, "enabled": False}, headers=auth(token)
+    )
+    assert r.status_code == 200, r.text
+    assert len(fake.override_checks) == before
+    assert await stored_by(pool, "nightly") == "user"
+
+    changed = {**data, "session_overrides": {"usage_quota": {"five_hour_pct": 99}}}
+    r = await admin.put(f"{BASE}/schedules/{sid}", json=changed, headers=auth(token))
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "override_not_tighter")
+    assert await stored_by(pool, "nightly") == "user"

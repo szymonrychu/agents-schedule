@@ -29,6 +29,7 @@ from agents_schedule.api.schemas import (
     RunView,
     ScheduleIn,
     ScheduleView,
+    SessionOverrides,
 )
 from agents_schedule.db import runs, schedules
 from agents_schedule.prompt import prompt_context
@@ -63,11 +64,12 @@ async def _check_preset(
     overrides: dict[str, Any] | None,
     written_by: Literal["user", "agent"],
 ) -> None:
-    """The preset exists and, when set, the overrides pass the orchestrator's check for this
+    """The preset exists and, when given, the overrides pass the orchestrator's check for this
     writer (an agent write may only tighten limits): a bad binding fails at save, not at fire."""
     try:
-        await client.get_preset(preset_id)
-        if overrides is not None:
+        if overrides is None:
+            await client.get_preset(preset_id)
+        else:  # the check also answers NotFound for an unknown preset
             await client.check_overrides(preset_id, overrides, written_by)
     except OverridesRefused as exc:
         raise ApiError(exc.status, exc.code, exc.message) from exc
@@ -94,6 +96,18 @@ async def _check_preset(
         raise ApiError(
             503, "orchestrator_unavailable", "the orchestrator could not be reached"
         ) from exc
+
+
+def _drop_empty(value: dict[str, Any]) -> dict[str, Any]:
+    out = {k: _drop_empty(v) if isinstance(v, dict) else v for k, v in value.items()}
+    return {k: v for k, v in out.items() if v != {}}
+
+
+def _normalise(overrides: SessionOverrides | None) -> dict[str, Any] | None:
+    """The stored shape: unset keys and empty sub-objects dropped, nothing left means None."""
+    if overrides is None:
+        return None
+    return _drop_empty(overrides.model_dump(exclude_none=True)) or None
 
 
 def _view(sched: schedules.Schedule, last: runs.Run | None, now: datetime) -> ScheduleView:
@@ -163,10 +177,19 @@ async def _write(
         templating.validate(data.prompt)
     except templating.TemplateError as exc:
         raise ApiError(422, "invalid_prompt", _prompt_error(vars(exc))) from exc
-    overrides = data.session_overrides and data.session_overrides.model_dump(exclude_none=True)
-    overrides = overrides or None  # an empty object is no overrides
-    written_by = request.app.state.written_by
-    await _check_preset(request.app.state.client, data.preset_id, overrides, written_by)
+    overrides = _normalise(data.session_overrides)
+    writer = request.app.state.written_by
+    to_check, written_by = overrides, writer
+    if schedule_id is not None and overrides is not None:
+        async with request.app.state.pool.connection() as conn:
+            stored = await schedules.get(conn, schedule_id)
+        if (
+            stored is not None
+            and stored.session_overrides == overrides
+            and stored.preset_id == data.preset_id
+        ):  # unchanged binding: keep the stored writer, skip the check
+            to_check, written_by = None, stored.session_overrides_by or writer
+    await _check_preset(request.app.state.client, data.preset_id, to_check, writer)
     fields = {
         "name": data.name,
         "cron": expr,
@@ -175,7 +198,7 @@ async def _write(
         "prompt": data.prompt,
         "enabled": data.enabled,
         "session_overrides": overrides,
-        "session_overrides_by": written_by if overrides else None,
+        "session_overrides_by": written_by if overrides is not None else None,
     }
     try:
         async with request.app.state.pool.connection() as conn, conn.transaction():

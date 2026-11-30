@@ -4,17 +4,41 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+class UsageQuotaOverride(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    five_hour_pct: int | None = Field(default=None, ge=1, le=100)
+    seven_day_pct: int | None = Field(default=None, ge=1, le=100)
+    seven_day_soft_pct: int | None = Field(default=None, ge=1, le=100)
+
+
+class ResourcesOverride(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requests: dict[Literal["cpu", "memory"], str] = {}
+    limits: dict[Literal["cpu", "memory"], str] = {}
+
+
 class SessionOverrides(BaseModel):
-    """Per-schedule overrides of the preset's session, passed to the orchestrator create call."""
+    """Per-schedule overrides of the preset's session (the entrypoint overrides of S-128): exactly
+    the orchestrator's whitelist; any other key is refused, never dropped. The orchestrator judges
+    the values against the preset (`check_overrides`)."""
 
     model_config = ConfigDict(extra="forbid")
 
     replicas: int | None = Field(default=None, ge=1)
+    max_replicas: int | None = Field(default=None, ge=1)
     start_prompt: str | None = Field(default=None, max_length=16384)
+    start_prompt_append: str | None = Field(default=None, max_length=16384)
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+    effort: str | None = Field(default=None, min_length=1, max_length=50)
+    usage_quota: UsageQuotaOverride | None = None
+    resources: ResourcesOverride | None = None
 
 
 class ScheduleIn(BaseModel):

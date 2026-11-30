@@ -74,6 +74,7 @@ async def add_schedule(
     timezone: str = "Europe/Warsaw",
     enabled: bool = True,
     session_overrides: dict | None = None,
+    session_overrides_by: str | None = None,
 ) -> schedules.Schedule:
     return await schedules.create(
         conn,
@@ -84,6 +85,7 @@ async def add_schedule(
         prompt=prompt,
         enabled=enabled,
         session_overrides=session_overrides,
+        session_overrides_by=session_overrides_by or ("user" if session_overrides else None),
     )
 
 
@@ -750,7 +752,29 @@ async def test_run_with_overrides_creates_fresh_session(aconn, pool, client, fak
     assert len(fake.sessions) == 2
     session = fake.sessions[str(got.session_id)]
     assert (session["replicas"], session["start_prompt"]) == (1, "")
+    assert session["entrypoint"] == {
+        "kind": "cron",
+        "ref": str(sched.id),
+        "overrides": OVERRIDES,
+        "written_by": "user",
+    }
     assert fake.messages[int(got.message_id)]["session_id"] == str(got.session_id)
+
+
+async def test_refused_overrides_fail_the_run_with_the_code(aconn, pool, client, fake, settings):
+    sched = await add_schedule(
+        aconn, fake.add_preset("p").id, session_overrides=OVERRIDES, session_overrides_by="agent"
+    )
+    run = await runs.insert_manual(aconn, sched.id, datetime.now(UTC), "new")
+    fake.refuse_overrides(403, "override_not_tighter", ["usage_quota"])
+
+    assert await dispatcher.dispatch_once(pool, client, settings)
+
+    got = await runs.get(aconn, run.id)
+    assert got.status == "failed"
+    assert got.reason.startswith("override_not_tighter")
+    assert not fake.sessions
+    assert got.attempts == 0
 
 
 async def test_run_without_overrides_unchanged(aconn, pool, client, fake, settings):

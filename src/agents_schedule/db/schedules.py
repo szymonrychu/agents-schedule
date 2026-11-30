@@ -19,7 +19,7 @@ from psycopg.types.json import Jsonb
 
 _COLUMNS = (
     "id, name, cron, timezone, preset_id, prompt, enabled, armed_at, created_at, updated_at, "
-    "session_overrides, "
+    "session_overrides, session_overrides_by, "
     "COALESCE((SELECT array_agg(c.next_schedule_id ORDER BY c.position) FROM schedule_chains c "
     "WHERE c.schedule_id = schedules.id), '{}') AS then_schedule_ids"
 )
@@ -53,6 +53,7 @@ class Schedule:
     created_at: datetime
     updated_at: datetime
     session_overrides: dict[str, Any] | None
+    session_overrides_by: str | None
     then_schedule_ids: list[uuid.UUID]
 
     def __hash__(self) -> int:  # the list field makes the generated hash fail
@@ -78,12 +79,14 @@ async def create(
     prompt: str,
     enabled: bool,
     session_overrides: dict[str, Any] | None = None,
+    session_overrides_by: str | None = None,
 ) -> Schedule:
     rows = await _fetch(
         conn,
         "INSERT INTO schedules "
-        "(id, name, cron, timezone, preset_id, prompt, enabled, session_overrides, armed_at) "
-        f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now()) RETURNING {_COLUMNS}",
+        "(id, name, cron, timezone, preset_id, prompt, enabled, session_overrides, "
+        "session_overrides_by, armed_at) "
+        f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, now()) RETURNING {_COLUMNS}",
         (
             uuid.uuid4(),
             name,
@@ -93,6 +96,7 @@ async def create(
             prompt,
             enabled,
             None if session_overrides is None else Jsonb(session_overrides),
+            session_overrides_by,
         ),
     )
     return rows[0]
@@ -117,6 +121,7 @@ async def update(
     *,
     expected_updated_at: datetime | None = None,
     session_overrides: dict[str, Any] | None = None,
+    session_overrides_by: str | None = None,
     **fields: Any,
 ) -> Schedule:
     """Full replace of name, cron, timezone, preset_id, prompt, enabled and session_overrides.
@@ -143,6 +148,7 @@ async def update(
                 name = %(name)s, cron = %(cron)s, timezone = %(timezone)s,
                 preset_id = %(preset_id)s, prompt = %(prompt)s, enabled = %(enabled)s,
                 session_overrides = %(session_overrides)s,
+                session_overrides_by = %(session_overrides_by)s,
                 armed_at = CASE
                     WHEN (%(enabled)s AND NOT enabled)
                       OR %(cron)s <> cron OR %(timezone)s <> timezone THEN now()
@@ -156,6 +162,7 @@ async def update(
                 "session_overrides": None
                 if session_overrides is None
                 else Jsonb(session_overrides),
+                "session_overrides_by": session_overrides_by,
                 "id": schedule_id,
             },
         )

@@ -553,40 +553,101 @@ async def test_chain_target_delete_drops_link(http, preset):
     assert (await http.get(f"{BASE}/schedules/{a['id']}")).json()["then_schedule_ids"] == []
 
 
+FULL_OVERRIDES = {
+    "replicas": 1,
+    "max_replicas": 2,
+    "start_prompt": "",
+    "start_prompt_append": "and be brief",
+    "model": "opus",
+    "effort": "high",
+    "usage_quota": {"five_hour_pct": 50, "seven_day_pct": 60, "seven_day_soft_pct": 40},
+    "resources": {"requests": {"cpu": "1"}, "limits": {"memory": "2Gi"}},
+}
+
+
 async def test_schedule_overrides_round_trip(http, preset):
-    overrides = {"replicas": 1, "start_prompt": ""}
-    r = await http.post(f"{BASE}/schedules", json=body(preset, session_overrides=overrides))
+    r = await http.post(f"{BASE}/schedules", json=body(preset, session_overrides=FULL_OVERRIDES))
     assert r.status_code == 201, r.text
-    assert r.json()["session_overrides"] == overrides
+    assert r.json()["session_overrides"] == FULL_OVERRIDES
     sid = r.json()["id"]
-    assert (await http.get(f"{BASE}/schedules/{sid}")).json()["session_overrides"] == overrides
+    got = (await http.get(f"{BASE}/schedules/{sid}")).json()
+    assert got["session_overrides"] == FULL_OVERRIDES
 
     r = await http.put(f"{BASE}/schedules/{sid}", json=body(preset))
     assert r.json()["session_overrides"] is None
 
 
 @pytest.mark.parametrize(
-    "bad", [{"replicas": 0}, {"unknown": 1}, {"start_prompt": "x" * 16385}], ids=str
+    "bad",
+    [
+        {"replicas": 0},
+        {"unknown": 1},
+        {"wrapper": {"hooks": {}}},
+        {"image": "evil"},
+        {"env": {"A": "b"}},
+        {"start_prompt": "x" * 16385},
+        {"usage_quota": {"five_hour_pct": 50, "wrapper": 1}},
+        {"resources": {"requests": {"gpu": "1"}}},
+        {"resources": {"requests": {"cpu": "1"}, "env": {}}},
+        {"model": ""},
+        {"effort": ""},
+    ],
+    ids=str,
 )
 async def test_overrides_validation(http, preset, bad):
     r = await http.post(f"{BASE}/schedules", json=body(preset, session_overrides=bad))
     assert r.status_code == 422
 
 
+async def test_overrides_refused_by_orchestrator_at_save(http, fake, preset):
+    fake.refuse_overrides(422, "overrides_replicas_above_max", ["replicas"])
+    r = await http.post(f"{BASE}/schedules", json=body(preset, session_overrides={"replicas": 9}))
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "overrides_replicas_above_max")
+    assert (await http.get(f"{BASE}/schedules")).json() == []
+
+
+async def test_empty_overrides_stored_as_null_and_unchecked(http, fake, preset):
+    r = await http.post(f"{BASE}/schedules", json=body(preset, session_overrides={}))
+    assert r.status_code == 201, r.text
+    assert r.json()["session_overrides"] is None
+    assert fake.override_checks == []
+
+
 @pytest.mark.parametrize(
-    ("spec", "replicas", "status"),
+    "empty",
     [
-        ({"replicas": 2, "max_replicas": 3}, 4, 422),
-        ({"replicas": 2, "max_replicas": 3}, 3, 201),
-        ({"replicas": 2}, 3, 422),
-        ({"replicas": 2}, 2, 201),
-        ({}, 5, 201),
+        {"usage_quota": {}},
+        {"resources": {"requests": {}, "limits": {}}},
+        {"usage_quota": {}, "resources": {"requests": {}}},
     ],
     ids=str,
 )
-async def test_overrides_replicas_within_preset_max(http, fake, spec, replicas, status):
-    p = fake.add_preset("capped", spec=spec)
-    r = await http.post(f"{BASE}/schedules", json=body(p, session_overrides={"replicas": replicas}))
-    assert r.status_code == status, r.text
-    if status == 422:
-        assert r.json()["error"]["code"] == "replicas_over_max"
+async def test_nested_empty_overrides_normalised_to_null(http, fake, preset, empty):
+    r = await http.post(f"{BASE}/schedules", json=body(preset, session_overrides=empty))
+    assert r.status_code == 201, r.text
+    assert r.json()["session_overrides"] is None
+    assert fake.override_checks == []
+
+
+async def test_nested_empties_dropped_beside_real_overrides(http, preset):
+    r = await http.post(
+        f"{BASE}/schedules",
+        json=body(
+            preset,
+            session_overrides={"replicas": 1, "usage_quota": {}, "resources": {"limits": {}}},
+        ),
+    )
+    got = {k: v for k, v in r.json()["session_overrides"].items() if v is not None}
+    assert got == {"replicas": 1}
+
+
+async def test_unknown_preset_with_overrides_is_422(http, preset):
+    data = body(preset, preset_id=str(uuid.uuid4()), session_overrides={"replicas": 1})
+    r = await http.post(f"{BASE}/schedules", json=data)
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "unknown_preset")
+
+
+async def test_overrides_save_makes_one_orchestrator_call(http, fake, preset):
+    r = await http.post(f"{BASE}/schedules", json=body(preset, session_overrides={"replicas": 1}))
+    assert r.status_code == 201, r.text
+    assert len(fake.override_checks) == 1

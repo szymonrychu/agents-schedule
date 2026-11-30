@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -17,7 +17,7 @@ from agents_common.orchestrator import (
     OrchestratorClient,
     OrchestratorError,
     OrchestratorUnavailable,
-    Preset,
+    OverridesRefused,
 )
 from fastapi import APIRouter, Header, Request, Response
 
@@ -58,23 +58,21 @@ def _validate_cron(
     return normalised, name, tz
 
 
-def _check_replicas(preset: Preset, overrides: SessionOverrides | None) -> None:
-    """Refuse a replicas override above the preset's ceiling (`max_replicas`, else `replicas`);
-    a preset spec naming neither leaves the orchestrator's defaults to judge at fire time."""
-    if overrides is None or overrides.replicas is None:
-        return
-    ceiling = preset.spec.get("max_replicas") or preset.spec.get("replicas")
-    if ceiling is not None and overrides.replicas > ceiling:
-        raise ApiError(
-            422,
-            "replicas_over_max",
-            f"session_overrides.replicas {overrides.replicas} exceeds the preset maximum {ceiling}",
-        )
-
-
-async def _check_preset(client: OrchestratorClient, preset_id: uuid.UUID) -> Preset:
+async def _check_preset(
+    client: OrchestratorClient,
+    preset_id: uuid.UUID,
+    overrides: dict[str, Any] | None,
+    written_by: Literal["user", "agent"],
+) -> None:
+    """The preset exists and, when given, the overrides pass the orchestrator's check for this
+    writer (an agent write may only tighten limits): a bad binding fails at save, not at fire."""
     try:
-        return await client.get_preset(preset_id)
+        if overrides is None:
+            await client.get_preset(preset_id)
+        else:  # the check also answers NotFound for an unknown preset
+            await client.check_overrides(preset_id, overrides, written_by)
+    except OverridesRefused as exc:
+        raise ApiError(exc.status, exc.code, exc.message) from exc
     except NotFound as exc:
         raise ApiError(422, "unknown_preset", f"preset {preset_id} does not exist") from exc
     except OrchestratorUnavailable as exc:
@@ -98,6 +96,18 @@ async def _check_preset(client: OrchestratorClient, preset_id: uuid.UUID) -> Pre
         raise ApiError(
             503, "orchestrator_unavailable", "the orchestrator could not be reached"
         ) from exc
+
+
+def _drop_empty(value: dict[str, Any]) -> dict[str, Any]:
+    out = {k: _drop_empty(v) if isinstance(v, dict) else v for k, v in value.items()}
+    return {k: v for k, v in out.items() if v != {}}
+
+
+def _normalise(overrides: SessionOverrides | None) -> dict[str, Any] | None:
+    """The stored shape: unset keys and empty sub-objects dropped, nothing left means None."""
+    if overrides is None:
+        return None
+    return _drop_empty(overrides.model_dump(exclude_none=True)) or None
 
 
 def _view(sched: schedules.Schedule, last: runs.Run | None, now: datetime) -> ScheduleView:
@@ -167,8 +177,19 @@ async def _write(
         templating.validate(data.prompt)
     except templating.TemplateError as exc:
         raise ApiError(422, "invalid_prompt", _prompt_error(vars(exc))) from exc
-    preset = await _check_preset(request.app.state.client, data.preset_id)
-    _check_replicas(preset, data.session_overrides)
+    overrides = _normalise(data.session_overrides)
+    writer = request.app.state.written_by
+    to_check, written_by = overrides, writer
+    if schedule_id is not None and overrides is not None:
+        async with request.app.state.pool.connection() as conn:
+            stored = await schedules.get(conn, schedule_id)
+        if (
+            stored is not None
+            and stored.session_overrides == overrides
+            and stored.preset_id == data.preset_id
+        ):  # unchanged binding: keep the stored writer, skip the check
+            to_check, written_by = None, stored.session_overrides_by or writer
+    await _check_preset(request.app.state.client, data.preset_id, to_check, writer)
     fields = {
         "name": data.name,
         "cron": expr,
@@ -176,9 +197,8 @@ async def _write(
         "preset_id": data.preset_id,
         "prompt": data.prompt,
         "enabled": data.enabled,
-        "session_overrides": data.session_overrides
-        and data.session_overrides.model_dump(exclude_none=True)
-        or None,
+        "session_overrides": overrides,
+        "session_overrides_by": written_by if overrides is not None else None,
     }
     try:
         async with request.app.state.pool.connection() as conn, conn.transaction():

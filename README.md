@@ -89,6 +89,10 @@ One schedule. Response `200`: the schedule. Errors: `403`, `404 not_found`.
 
 Replace a schedule with the write body (set `enabled` to pause or resume it). Optional header `If-Match: "<updated_at>"`, the schedule's `updated_at` exactly as a view returned it (RFC 3339) in double quotes: the row is locked and compared in the write's transaction, and the replace happens only if it is unchanged, so of two writers holding the same value one wins and the other gets `412`. Without the header the last write wins. Weak tags and `*` are refused. Response `200`: the schedule. Errors: `400 bad_request` (malformed `If-Match`), `403`, `404 not_found`, `409 conflict`, `412 precondition_failed`, `422 invalid_request|invalid_cron|invalid_timezone|unknown_preset`, `503 orchestrator_unavailable|orchestrator_auth_failed`.
 
+### `PATCH /schedules/api/v1/schedules/{schedule_id}`
+
+Partial update, RFC 7396 merge patch: send only the fields to change (any write field; `null` removes a key, so `session_overrides: null` clears the overrides, nested overrides merge, a required field set to `null` is `422`). Same `If-Match`, validation and errors as `PUT`. The preset is not re-checked when `preset_id` and `session_overrides` are unchanged, so a schedule whose preset is gone can still be disabled with `{"enabled": false}`. Response `200`: the schedule.
+
 ### `DELETE /schedules/api/v1/schedules/{schedule_id}`
 
 Delete a schedule and its runs. Response `204`, no body. Errors: `403`, `404 not_found`.
@@ -111,7 +115,7 @@ One run. Response `200`: the run. Errors: `403`, `404 not_found`.
 
 ### Runs
 
-A run is `{id, schedule_id, trigger, fire_time, status, reason, session_id, session_slug, message_id, reuse, created_at, updated_at, started_at, finished_at}`. `trigger` is `scheduled`, `manual` or `chained`; `fire_time` is the cron time (scheduled), the request time (manual) or the time the chain fired (chained).
+A run is `{id, schedule_id, trigger, fire_time, status, reason, session_id, session_slug, message_id, reuse, created_at, updated_at, started_at, finished_at, not_before}`. `not_before` is the earliest claim time a usage hold set (null otherwise); it is kept after the run is claimed. `trigger` is `scheduled`, `manual` or `chained`; `fire_time` is the cron time (scheduled), the request time (manual) or the time the chain fired (chained).
 
 Statuses: `new` (waiting for a slot under `SCHED_MAX_IN_PROGRESS` and `SCHED_MAX_PER_SCHEDULE`, or held for the Claude usage quota, see below), `in-progress` (session created or prompt delivered, turn running), `handled` (the turn completed), `failed` (see reason) and `ignored` (never sent). `reason` is null unless the run is `failed`, `ignored` or held (`new` with reason `usage_quota` or `usage_soft_quota`):
 
@@ -130,7 +134,7 @@ Statuses: `new` (waiting for a slot under `SCHED_MAX_IN_PROGRESS` and `SCHED_MAX
 | `failed` | `turn_failed` | the agent's turn failed |
 | `failed` | `timeout` | the run was still going after `SCHED_RUN_TIMEOUT_SECONDS` |
 
-Usage quota hold: when the orchestrator answers the session create with 409 `usage_quota` or `usage_soft_quota`, the run goes back from `in-progress` to `new` with the refusal code as its reason, attempts 0 and no session, and is not claimed before `not_before` (a column of `runs`, not part of the api views): the refusal's window reset plus 60 s, at least a minute from now, 5 minutes when the refusal names no reset. The dispatcher picks it up on its next poll after that. A held run keeps the newer runs of its schedule waiting behind it (oldest first), so a fire meanwhile is recorded `ignored` with reason `previous_running` when the schedule is at `SCHED_MAX_PER_SCHEDULE`. A refusal is not a transient error: it never counts towards `SCHED_DISPATCH_MAX_ATTEMPTS` and never fails the run; every further refusal holds it again until the gate opens.
+Usage quota hold: when the orchestrator answers the session create with 409 `usage_quota` or `usage_soft_quota`, the run goes back from `in-progress` to `new` with the refusal code as its reason, attempts 0 and no session, and is not claimed before `not_before` (shown on the run) and resumes on its own after it: the refusal's window reset plus 60 s, at least a minute from now, 5 minutes when the refusal names no reset. The dispatcher picks it up on its next poll after that. A held run keeps the newer runs of its schedule waiting behind it (oldest first), so a fire meanwhile is recorded `ignored` with reason `previous_running` when the schedule is at `SCHED_MAX_PER_SCHEDULE`. A refusal is not a transient error: it never counts towards `SCHED_DISPATCH_MAX_ATTEMPTS` and never fails the run; every further refusal holds it again until the gate opens.
 
 `session_slug` is the slug the run's session is created with (`<schedule name slug>-<8 hex of the run id>`), fixed at first send. `session_id` and `message_id` are set as the run progresses.
 

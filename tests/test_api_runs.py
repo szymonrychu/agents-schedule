@@ -165,3 +165,19 @@ async def test_run_view_carries_chain_fields(http, pool):
     assert (run["previous_name"], run["previous_status"]) == (None, None)
     assert "result_text" not in run and "previous_result" not in run
     assert (await http.get(f"{BASE}/runs/{run['id']}")).json() == run
+
+
+async def test_held_run_shows_not_before(http, pool):
+    sched = await make_schedule(pool)
+    until = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    async with pool.connection() as conn:
+        run = await runs.insert_manual(conn, sched.id, datetime.now(UTC), "new")
+        await conn.execute(
+            "UPDATE runs SET reason = 'usage_quota', not_before = %s WHERE id = %s",
+            (until, run.id),
+        )
+    got = (await http.get(f"{BASE}/runs/{run.id}")).json()
+    assert datetime.fromisoformat(got["not_before"]) == until
+    assert got["reason"] == "usage_quota"
+    plain = await http.post(f"{BASE}/schedules/{sched.id}/run")
+    assert plain.json()["not_before"] is None

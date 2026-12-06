@@ -651,3 +651,46 @@ async def test_overrides_save_makes_one_orchestrator_call(http, fake, preset):
     r = await http.post(f"{BASE}/schedules", json=body(preset, session_overrides={"replicas": 1}))
     assert r.status_code == 201, r.text
     assert len(fake.override_checks) == 1
+
+
+async def test_patch_enabled_keeps_other_fields(http, preset):
+    created = (await http.post(f"{BASE}/schedules", json=body(preset))).json()
+    r = await http.patch(f"{BASE}/schedules/{created['id']}", json={"enabled": False})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["enabled"] is False
+    for key in ("name", "cron", "timezone", "preset_id", "prompt", "then_schedule_ids"):
+        assert got[key] == created[key]
+
+
+async def test_patch_honours_if_match(http, preset):
+    created = (await http.post(f"{BASE}/schedules", json=body(preset))).json()
+    await http.patch(f"{BASE}/schedules/{created['id']}", json={"prompt": "v2"})
+    r = await http.patch(
+        f"{BASE}/schedules/{created['id']}",
+        json={"enabled": False},
+        headers={"If-Match": f'"{created["updated_at"]}"'},
+    )
+    assert r.status_code == 412
+
+
+async def test_patch_rejects_unknown_key_and_null_required(http, preset):
+    created = (await http.post(f"{BASE}/schedules", json=body(preset))).json()
+    url = f"{BASE}/schedules/{created['id']}"
+    assert (await http.patch(url, json={"bogus": 1})).status_code == 422
+    assert (await http.patch(url, json={"name": None})).status_code == 422
+
+
+async def test_patch_with_missing_preset_succeeds_when_preset_untouched(http, preset, fake):
+    created = (await http.post(f"{BASE}/schedules", json=body(preset))).json()
+    fake.presets.pop(str(preset.id))
+    r = await http.patch(f"{BASE}/schedules/{created['id']}", json={"enabled": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["enabled"] is False
+
+
+async def test_patch_to_unknown_preset_is_422(http, preset):
+    created = (await http.post(f"{BASE}/schedules", json=body(preset))).json()
+    r = await http.patch(f"{BASE}/schedules/{created['id']}", json={"preset_id": str(uuid.uuid4())})
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "unknown_preset"

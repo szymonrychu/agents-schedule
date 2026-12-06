@@ -20,6 +20,8 @@ from agents_common.orchestrator import (
     OverridesRefused,
 )
 from fastapi import APIRouter, Header, Request, Response
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 
 from agents_schedule import cron, scheduler
 from agents_schedule.api.errors import ApiError
@@ -28,6 +30,7 @@ from agents_schedule.api.schemas import (
     PreviewView,
     RunView,
     ScheduleIn,
+    SchedulePatch,
     ScheduleView,
     SessionOverrides,
 )
@@ -170,6 +173,7 @@ async def _write(
     data: ScheduleIn,
     schedule_id: uuid.UUID | None,
     expected_updated_at: datetime | None = None,
+    skip_unchanged_preset: bool = False,
 ) -> ScheduleView:
     settings: Settings = request.app.state.settings
     expr, tz_name, _ = _validate_cron(data.cron, data.timezone, settings)
@@ -180,16 +184,19 @@ async def _write(
     overrides = _normalise(data.session_overrides)
     writer = request.app.state.written_by
     to_check, written_by = overrides, writer
-    if schedule_id is not None and overrides is not None:
+    unchanged = False
+    if schedule_id is not None:
         async with request.app.state.pool.connection() as conn:
             stored = await schedules.get(conn, schedule_id)
-        if (
+        unchanged = (
             stored is not None
             and stored.session_overrides == overrides
             and stored.preset_id == data.preset_id
-        ):  # unchanged binding: keep the stored writer, skip the check
+        )
+        if unchanged and overrides is not None:  # keep the stored writer, skip the check
             to_check, written_by = None, stored.session_overrides_by or writer
-    await _check_preset(request.app.state.client, data.preset_id, to_check, writer)
+    if not (unchanged and skip_unchanged_preset):
+        await _check_preset(request.app.state.client, data.preset_id, to_check, writer)
     fields = {
         "name": data.name,
         "cron": expr,
@@ -274,6 +281,53 @@ async def replace_schedule(
     sid = _parse_id(schedule_id)
     expected = None if if_match is None else _parse_if_match(if_match)
     return await _write(request, data, sid, expected)
+
+
+def _merge_patch(base: Any, patch: Any) -> Any:
+    """RFC 7396: objects merge key by key, null removes a key, anything else replaces."""
+    if not isinstance(patch, dict):
+        return patch
+    out = dict(base) if isinstance(base, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            out.pop(key, None)
+        else:
+            out[key] = _merge_patch(out.get(key), value)
+    return out
+
+
+@router.patch("/schedules/{schedule_id}", response_model=ScheduleView)
+async def patch_schedule(
+    request: Request,
+    schedule_id: str,
+    patch: SchedulePatch,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> ScheduleView:
+    """RFC 7396 merge patch onto the stored schedule, written like a PUT (same `If-Match`,
+    validation and errors). The preset is not re-checked when preset_id and session_overrides are
+    unchanged, so a schedule whose preset is gone can still be disabled."""
+    sid = _parse_id(schedule_id)
+    expected = None if if_match is None else _parse_if_match(if_match)
+    async with request.app.state.pool.connection() as conn:
+        stored = await schedules.get(conn, sid)
+        if stored is None:
+            raise ApiError(404, "not_found", "schedule not found")
+        base = ScheduleIn(
+            name=stored.name,
+            cron=stored.cron,
+            timezone=stored.timezone,
+            preset_id=stored.preset_id,
+            prompt=stored.prompt,
+            enabled=stored.enabled,
+            session_overrides=stored.session_overrides,
+            then_schedule_ids=stored.then_schedule_ids,
+        ).model_dump(mode="json")
+    merged = _merge_patch(base, patch.model_dump(mode="json", exclude_unset=True))
+    try:
+        data = ScheduleIn.model_validate(merged)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+    return await _write(request, data, sid, expected, skip_unchanged_preset=True)
 
 
 @router.delete("/schedules/{schedule_id}", status_code=204)

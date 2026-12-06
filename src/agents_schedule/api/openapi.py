@@ -51,6 +51,7 @@ ROUTE_ERRORS: dict[tuple[str, str], tuple[int, ...]] = {
     ("post", "/schedules/preview"): (403, 422),
     ("get", "/schedules/{schedule_id}"): (403, 404),
     ("put", "/schedules/{schedule_id}"): (400, 403, 404, 409, 412, 422, 503),
+    ("patch", "/schedules/{schedule_id}"): (400, 403, 404, 409, 412, 422, 503),
     ("delete", "/schedules/{schedule_id}"): (403, 404),
     ("post", "/schedules/{schedule_id}/run"): (403, 404),
     ("get", "/schedules/{schedule_id}/runs"): (403, 404, 422),

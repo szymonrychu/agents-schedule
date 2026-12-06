@@ -73,6 +73,9 @@ class Api:
     def put(self, path: str, **kw: Any) -> httpx.Response:
         return self.request("PUT", path, **kw)
 
+    def patch(self, path: str, **kw: Any) -> httpx.Response:
+        return self.request("PATCH", path, **kw)
+
     def delete(self, path: str, **kw: Any) -> httpx.Response:
         return self.request("DELETE", path, **kw)
 
@@ -356,6 +359,13 @@ def test_disable_and_enable(api: Api, fake: Fake, make_schedule):
 
     on = api.put(f"{BASE}/schedules/{schedule['id']}", json={**body, "enabled": True}).json()
     assert on["enabled"] is True and len(on["next_fires"]) == 3
+
+    patched = api.patch(f"{BASE}/schedules/{schedule['id']}", json={"enabled": False})
+    assert patched.status_code == 200
+    assert patched.json()["enabled"] is False and patched.json()["next_fires"] == []
+    got = api.get(f"{BASE}/schedules/{schedule['id']}").json()
+    assert got["enabled"] is False
+    assert {k: got[k] for k in body} == body
 
 
 # --- run now, history --------------------------------------------------------------------------

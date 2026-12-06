@@ -14,6 +14,7 @@ from psycopg import sql
 from agents_schedule import scheduler
 from agents_schedule.api.app import create_app
 from agents_schedule.db import runs
+from agents_schedule.db import schedules as schedules_db
 from agents_schedule.settings import Settings
 
 BASE = "/schedules/api/v1"
@@ -672,6 +673,32 @@ async def test_patch_honours_if_match(http, preset):
         headers={"If-Match": f'"{created["updated_at"]}"'},
     )
     assert r.status_code == 412
+
+
+async def test_patch_without_if_match_loses_race_with_concurrent_write(http, preset, monkeypatch):
+    created = (await http.post(f"{BASE}/schedules", json=body(preset))).json()
+    url = f"{BASE}/schedules/{created['id']}"
+    real_get = schedules_db.get
+    raced = False
+
+    async def get_then_race(conn, sid):
+        nonlocal raced
+        stored = await real_get(conn, sid)
+        if not raced:
+            raced = True
+            async with httpx.AsyncClient(
+                transport=http._transport, base_url="http://sched"
+            ) as other:
+                r = await other.put(url, json=body(preset, prompt="concurrent"))
+                assert r.status_code == 200, r.text
+        return stored
+
+    monkeypatch.setattr(schedules_db, "get", get_then_race)
+    r = await http.patch(url, json={"enabled": False})
+    assert r.status_code == 412
+    after = (await http.get(url)).json()
+    assert after["prompt"] == "concurrent"
+    assert after["enabled"] is True
 
 
 async def test_patch_rejects_unknown_key(http, preset):

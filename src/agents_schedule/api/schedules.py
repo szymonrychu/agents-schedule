@@ -285,6 +285,9 @@ async def replace_schedule(
     return await _write(request, data, sid, expected)
 
 
+_NULLABLE = {"timezone", "session_overrides"}  # the only fields null may clear
+
+
 def _merge_patch(base: Any, patch: Any) -> Any:
     """RFC 7396: objects merge key by key, null removes a key, anything else replaces."""
     if not isinstance(patch, dict):
@@ -296,9 +299,6 @@ def _merge_patch(base: Any, patch: Any) -> Any:
         else:
             out[key] = _merge_patch(out.get(key), value)
     return out
-
-
-_NULLABLE = {"timezone", "session_overrides"}  # the only fields null may clear
 
 
 @router.patch("/schedules/{schedule_id}", response_model=ScheduleView)

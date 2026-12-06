@@ -174,6 +174,7 @@ async def _write(
     schedule_id: uuid.UUID | None,
     expected_updated_at: datetime | None = None,
     skip_unchanged_preset: bool = False,
+    stored: schedules.Schedule | None = None,
 ) -> ScheduleView:
     settings: Settings = request.app.state.settings
     expr, tz_name, _ = _validate_cron(data.cron, data.timezone, settings)
@@ -186,8 +187,9 @@ async def _write(
     to_check, written_by = overrides, writer
     unchanged = False
     if schedule_id is not None:
-        async with request.app.state.pool.connection() as conn:
-            stored = await schedules.get(conn, schedule_id)
+        if stored is None:
+            async with request.app.state.pool.connection() as conn:
+                stored = await schedules.get(conn, schedule_id)
         unchanged = (
             stored is not None
             and stored.session_overrides == overrides
@@ -296,6 +298,9 @@ def _merge_patch(base: Any, patch: Any) -> Any:
     return out
 
 
+_NULLABLE = {"timezone", "session_overrides"}  # the only fields null may clear
+
+
 @router.patch("/schedules/{schedule_id}", response_model=ScheduleView)
 async def patch_schedule(
     request: Request,
@@ -305,9 +310,19 @@ async def patch_schedule(
 ) -> ScheduleView:
     """RFC 7396 merge patch onto the stored schedule, written like a PUT (same `If-Match`,
     validation and errors). The preset is not re-checked when preset_id and session_overrides are
-    unchanged, so a schedule whose preset is gone can still be disabled."""
+    unchanged, so a schedule whose preset is gone can still be disabled. Without `If-Match` the
+    stored `updated_at` is the expected version, so a lost race answers 412."""
     sid = _parse_id(schedule_id)
     expected = None if if_match is None else _parse_if_match(if_match)
+    nulls = [k for k, v in patch.model_dump(exclude_unset=True).items() if v is None]
+    bad = [k for k in nulls if k not in _NULLABLE]
+    if bad:
+        raise RequestValidationError(
+            [
+                {"type": "none_not_allowed", "loc": ("body", k), "msg": "null is not allowed"}
+                for k in bad
+            ]
+        )
     async with request.app.state.pool.connection() as conn:
         stored = await schedules.get(conn, sid)
         if stored is None:
@@ -327,7 +342,9 @@ async def patch_schedule(
         data = ScheduleIn.model_validate(merged)
     except ValidationError as exc:
         raise RequestValidationError(exc.errors()) from exc
-    return await _write(request, data, sid, expected, skip_unchanged_preset=True)
+    if expected is None:  # no If-Match: guard the read-merge-write against a concurrent writer
+        expected = stored.updated_at
+    return await _write(request, data, sid, expected, skip_unchanged_preset=True, stored=stored)
 
 
 @router.delete("/schedules/{schedule_id}", status_code=204)

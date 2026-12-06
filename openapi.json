@@ -1227,7 +1227,7 @@
         "summary": "Get Schedule"
       },
       "patch": {
-        "description": "RFC 7396 merge patch onto the stored schedule, written like a PUT (same `If-Match`,\nvalidation and errors). The preset is not re-checked when preset_id and session_overrides are\nunchanged, so a schedule whose preset is gone can still be disabled.",
+        "description": "RFC 7396 merge patch onto the stored schedule, written like a PUT (same `If-Match`,\nvalidation and errors). The preset is not re-checked when preset_id and session_overrides are\nunchanged, so a schedule whose preset is gone can still be disabled. Without `If-Match` the\nstored `updated_at` is the expected version, so a lost race answers 412.",
         "operationId": "patch_schedule_schedules_api_v1_schedules__schedule_id__patch",
         "parameters": [
           {

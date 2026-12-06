@@ -674,11 +674,45 @@ async def test_patch_honours_if_match(http, preset):
     assert r.status_code == 412
 
 
-async def test_patch_rejects_unknown_key_and_null_required(http, preset):
+async def test_patch_rejects_unknown_key(http, preset):
     created = (await http.post(f"{BASE}/schedules", json=body(preset))).json()
-    url = f"{BASE}/schedules/{created['id']}"
-    assert (await http.patch(url, json={"bogus": 1})).status_code == 422
-    assert (await http.patch(url, json={"name": None})).status_code == 422
+    assert (
+        await http.patch(f"{BASE}/schedules/{created['id']}", json={"bogus": 1})
+    ).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "field", ["name", "cron", "preset_id", "prompt", "enabled", "then_schedule_ids"]
+)
+async def test_patch_null_on_non_nullable_field_is_422(http, preset, field):
+    created = (await http.post(f"{BASE}/schedules", json=body(preset))).json()
+    r = await http.patch(f"{BASE}/schedules/{created['id']}", json={field: None})
+    assert r.status_code == 422, r.text
+    after = (await http.get(f"{BASE}/schedules/{created['id']}")).json()
+    assert after["updated_at"] == created["updated_at"]
+
+
+async def test_patch_null_clears_nullable_fields(http, preset):
+    data = body(preset, timezone="Asia/Tokyo", session_overrides={"replicas": 1})
+    created = (await http.post(f"{BASE}/schedules", json=data)).json()
+    r = await http.patch(
+        f"{BASE}/schedules/{created['id']}", json={"timezone": None, "session_overrides": None}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["session_overrides"] is None
+    assert r.json()["timezone"] != "Asia/Tokyo"
+
+
+async def test_patch_disable_with_missing_preset_keeps_overrides(http, preset, fake):
+    created = (
+        await http.post(f"{BASE}/schedules", json=body(preset, session_overrides={"replicas": 1}))
+    ).json()
+    fake.presets.pop(str(preset.id))
+    r = await http.patch(f"{BASE}/schedules/{created['id']}", json={"enabled": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["enabled"] is False
+    got = {k: v for k, v in r.json()["session_overrides"].items() if v is not None}
+    assert got == {"replicas": 1}
 
 
 async def test_patch_with_missing_preset_succeeds_when_preset_untouched(http, preset, fake):

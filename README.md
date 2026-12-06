@@ -91,7 +91,7 @@ Replace a schedule with the write body (set `enabled` to pause or resume it). Op
 
 ### `PATCH /schedules/api/v1/schedules/{schedule_id}`
 
-Partial update, RFC 7396 merge patch: send only the fields to change (any write field; `null` removes a key, so `session_overrides: null` clears the overrides, nested overrides merge, a required field set to `null` is `422`). Same `If-Match`, validation and errors as `PUT`. The preset is not re-checked when `preset_id` and `session_overrides` are unchanged, so a schedule whose preset is gone can still be disabled with `{"enabled": false}`. Response `200`: the schedule.
+Partial update, RFC 7396 merge patch: send only the fields to change (any write field; `null` removes a key, so `session_overrides: null` clears the overrides, nested overrides merge, `null` on any field but `timezone` and `session_overrides` is `422`). Same `If-Match`, validation and errors as `PUT`; without `If-Match` the version read for the merge is the expected one, so a concurrent write in between answers `412 precondition_failed` (retry). The preset is not re-checked when `preset_id` and `session_overrides` are unchanged, so a schedule whose preset is gone can still be disabled with `{"enabled": false}`. Response `200`: the schedule.
 
 ### `DELETE /schedules/api/v1/schedules/{schedule_id}`
 

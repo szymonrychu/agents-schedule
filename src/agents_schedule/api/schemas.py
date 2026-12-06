@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -61,6 +61,21 @@ class ScheduleIn(BaseModel):
         return value
 
 
+class SchedulePatch(BaseModel):
+    """RFC 7396 merge patch of a schedule: every write field optional; null removes a key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    cron: str | None = None
+    timezone: str | None = None
+    preset_id: uuid.UUID | None = None
+    prompt: str | None = None
+    enabled: bool | None = None
+    session_overrides: dict[str, Any] | None = None
+    then_schedule_ids: list[uuid.UUID] | None = None
+
+
 class PreviewIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -88,6 +103,7 @@ class RunView(BaseModel):
     session_slug: str | None
     message_id: str | None
     reuse: str | None
+    not_before: datetime | None = None
     created_at: datetime
     updated_at: datetime
     started_at: datetime | None

@@ -31,6 +31,93 @@
         "title": "ErrorResponse",
         "type": "object"
       },
+      "McpRemoteServer": {
+        "additionalProperties": false,
+        "properties": {
+          "headers": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Headers"
+          },
+          "type": {
+            "enum": [
+              "http",
+              "sse"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "url": {
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "url"
+        ],
+        "title": "McpRemoteServer",
+        "type": "object"
+      },
+      "McpStdioServer": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Args"
+          },
+          "command": {
+            "minLength": 1,
+            "title": "Command",
+            "type": "string"
+          },
+          "env": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Env"
+          },
+          "type": {
+            "const": "stdio",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "command"
+        ],
+        "title": "McpStdioServer",
+        "type": "object"
+      },
       "PreviewIn": {
         "additionalProperties": false,
         "properties": {
@@ -698,6 +785,36 @@
               }
             ],
             "title": "Max Replicas"
+          },
+          "mcp_servers": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "discriminator": {
+                    "mapping": {
+                      "http": "#/components/schemas/McpRemoteServer",
+                      "sse": "#/components/schemas/McpRemoteServer",
+                      "stdio": "#/components/schemas/McpStdioServer"
+                    },
+                    "propertyName": "type"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/McpStdioServer"
+                    },
+                    {
+                      "$ref": "#/components/schemas/McpRemoteServer"
+                    }
+                  ]
+                },
+                "maxProperties": 8,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mcp Servers"
           },
           "model": {
             "anyOf": [

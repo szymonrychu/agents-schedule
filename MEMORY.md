@@ -175,3 +175,7 @@ Tagged merged main commit 6cfa955 as annotated tag v0.1.0 (design D14, approval 
 
 - `not_before` is exposed on RunView under the column name; it is never cleared on claim, so a held-then-run run keeps a past value (documented). Callers read it to know a held run resumes by itself.
 - PATCH is an RFC 7396 merge onto the stored schedule (SchedulePatch model, every field optional, extra forbid), validated as ScheduleIn and written through `_write`, so If-Match and errors match PUT. `_write(skip_unchanged_preset=True)` skips the preset check when preset_id and session_overrides equal the stored ones, so an orphaned schedule can be disabled. PUT keeps the check (noted, not changed).
+
+## 2026-12-12 - mcp_servers session override (S-366 D3)
+
+- `SessionOverrides.mcp_servers` mirrors the orchestrator contract (max 8, name pattern, `any-mcp` and `ccw` reserved, stdio or http/sse union, extra forbid). Values (`${NAME}` refs) are judged by the orchestrator, not here. The dispatcher passes the stored dict through as the entrypoint overrides unchanged.

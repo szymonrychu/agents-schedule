@@ -563,6 +563,10 @@ FULL_OVERRIDES = {
     "effort": "high",
     "usage_quota": {"five_hour_pct": 50, "seven_day_pct": 60, "seven_day_soft_pct": 40},
     "resources": {"requests": {"cpu": "1"}, "limits": {"memory": "2Gi"}},
+    "mcp_servers": {
+        "git": {"type": "stdio", "command": "git-mcp", "args": ["--ro"], "env": {"T": "${TOKEN}"}},
+        "docs": {"type": "http", "url": "https://docs.example/mcp", "headers": {"A": "${B}"}},
+    },
 }
 
 
@@ -592,6 +596,12 @@ async def test_schedule_overrides_round_trip(http, preset):
         {"resources": {"requests": {"cpu": "1"}, "env": {}}},
         {"model": ""},
         {"effort": ""},
+        {"mcp_servers": {"any-mcp": {"type": "http", "url": "https://x"}}},
+        {"mcp_servers": {"ccw": {"type": "http", "url": "https://x"}}},
+        {"mcp_servers": {"bad name": {"type": "http", "url": "https://x"}}},
+        {"mcp_servers": {f"s{i}": {"type": "sse", "url": "https://x"} for i in range(9)}},
+        {"mcp_servers": {"a": {"type": "stdio", "url": "https://x"}}},
+        {"mcp_servers": {"a": {"type": "http", "url": "https://x", "command": "c"}}},
     ],
     ids=str,
 )

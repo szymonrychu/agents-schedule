@@ -735,7 +735,11 @@ async def test_hold_is_status_guarded(aconn, pool):
     assert (got.status, got.reason, got.not_before) == ("new", None, None)
 
 
-OVERRIDES = {"replicas": 1, "start_prompt": ""}
+OVERRIDES = {
+    "replicas": 1,
+    "start_prompt": "",
+    "mcp_servers": {"docs": {"type": "http", "url": "https://docs.example/mcp"}},
+}
 
 
 async def test_run_with_overrides_creates_fresh_session(aconn, pool, client, fake, settings):

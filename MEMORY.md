@@ -175,3 +175,8 @@ Tagged merged main commit 6cfa955 as annotated tag v0.1.0 (design D14, approval 
 
 - `not_before` is exposed on RunView under the column name; it is never cleared on claim, so a held-then-run run keeps a past value (documented). Callers read it to know a held run resumes by itself.
 - PATCH is an RFC 7396 merge onto the stored schedule (SchedulePatch model, every field optional, extra forbid), validated as ScheduleIn and written through `_write`, so If-Match and errors match PUT. `_write(skip_unchanged_preset=True)` skips the preset check when preset_id and session_overrides equal the stored ones, so an orphaned schedule can be disabled. PUT keeps the check (noted, not changed).
+
+## 2026-12-12 - mcp_servers session override (S-366 D3)
+
+- `SessionOverrides.mcp_servers` mirrors the orchestrator contract (max 8, name pattern, `any-mcp` and `ccw` reserved, stdio or http/sse union, extra forbid). Values (`${NAME}` refs) are judged by the orchestrator, not here. The dispatcher passes the stored dict through as the entrypoint overrides unchanged.
+- 2026-12-12 (S-366 D3, D-1596 "Only humans add MCP servers; an owner-approved proposal counts as human"): the admin listener stamps a write `user` when it carries `X-Orch-Written-By: user`. Why: the orchestrator applies an approved schedule proposal through this listener as the proposer session, so without a marker its `mcp_servers` would be judged agent-written and refused. Safe because the admin listener is service-token gated and the orchestrator relay never forwards inbound headers, so an agent cannot set it; the orchestrator sends it only on the review PUT. The refusal itself lives in the orchestrator (overrides check on save, entrypoint merge on fire).

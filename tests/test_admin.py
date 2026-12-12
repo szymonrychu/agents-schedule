@@ -279,3 +279,29 @@ async def test_unchanged_overrides_skip_check_and_keep_writer(clients, fake, tok
     r = await admin.put(f"{BASE}/schedules/{sid}", json=changed, headers=auth(token))
     assert (r.status_code, r.json()["error"]["code"]) == (403, "override_not_tighter")
     assert await stored_by(pool, "nightly") == "user"
+
+
+MCP = {"mcp_servers": {"rag": {"type": "http", "url": "https://rag.example/mcp"}}}
+
+
+async def test_admin_write_of_mcp_servers_is_refused_as_an_agent_write(clients, fake, token, pool):
+    # the orchestrator refuses agent-written mcp_servers (S-366 D3); nothing is stored
+    admin, _ = clients
+    fake.refuse_overrides(403, "override_field_not_allowed", ["mcp_servers"])
+    data = {**body(fake), "session_overrides": MCP}
+    r = await admin.post(f"{BASE}/schedules", json=data, headers=auth(token))
+    assert (r.status_code, r.json()["error"]["code"]) == (403, "override_field_not_allowed")
+    assert fake.override_checks[-1]["written_by"] == "agent"
+    assert await stored_by(pool, "nightly") == "missing"
+
+
+async def test_an_approved_proposal_write_is_a_user_write(clients, fake, token, pool):
+    # the orchestrator's approved-proposal PUT carries the header: stored as user-written
+    admin, ui = clients
+    sid = (await ui.post(f"{BASE}/schedules", json=body(fake))).json()["id"]
+    data = {**body(fake), "session_overrides": MCP}
+    h = {**auth(token), "X-Orch-Written-By": "user"}
+    r = await admin.put(f"{BASE}/schedules/{sid}", json=data, headers=h)
+    assert r.status_code == 200, r.text
+    assert fake.override_checks[-1]["written_by"] == "user"
+    assert await stored_by(pool, "nightly") == "user"

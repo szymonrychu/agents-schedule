@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+_MCP_NAME = r"^[A-Za-z0-9_-]{1,64}$"
+_RESERVED_MCP_NAMES = {"any-mcp", "ccw"}
 
 
 class UsageQuotaOverride(BaseModel):
@@ -24,6 +28,26 @@ class ResourcesOverride(BaseModel):
     limits: dict[Literal["cpu", "memory"], str] = {}
 
 
+class McpStdioServer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["stdio"]
+    command: str = Field(min_length=1)
+    args: list[str] | None = None
+    env: dict[str, str] | None = None
+
+
+class McpRemoteServer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["http", "sse"]
+    url: str = Field(min_length=1)
+    headers: dict[str, str] | None = None
+
+
+McpServer = Annotated[McpStdioServer | McpRemoteServer, Field(discriminator="type")]
+
+
 class SessionOverrides(BaseModel):
     """Per-schedule overrides of the preset's session (the entrypoint overrides of S-128): exactly
     the orchestrator's whitelist; any other key is refused, never dropped. The orchestrator judges
@@ -39,6 +63,17 @@ class SessionOverrides(BaseModel):
     effort: str | None = Field(default=None, min_length=1, max_length=50)
     usage_quota: UsageQuotaOverride | None = None
     resources: ResourcesOverride | None = None
+    # Adds MCP servers to the started sessions; values may hold ${NAME} refs that the
+    # orchestrator resolves and validates.
+    mcp_servers: dict[str, McpServer] | None = Field(default=None, max_length=8)
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def _mcp_names(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        for name in value or {}:
+            if not re.fullmatch(_MCP_NAME, name) or name in _RESERVED_MCP_NAMES:
+                raise ValueError(f"invalid mcp server name: {name!r}")
+        return value
 
 
 class ScheduleIn(BaseModel):

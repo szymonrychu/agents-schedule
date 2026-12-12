@@ -168,6 +168,19 @@ async def _set_chain(
     await schedules.set_chain(conn, schedule_id, targets)
 
 
+# Sent by the orchestrator only on an owner-approved schedule proposal's PUT, which counts as a
+# human write (S-366 D3, D-1596). Its relay never forwards an inbound header, so an agent cannot
+# set it; on the ui listener every write is the user's anyway.
+WRITTEN_BY_HEADER = "X-Orch-Written-By"
+
+
+def _writer(request: Request) -> Literal["user", "agent"]:
+    """Who writes: the listener's writer, or the user for an approved proposal's write."""
+    if request.headers.get(WRITTEN_BY_HEADER) == "user":
+        return "user"
+    return request.app.state.written_by
+
+
 async def _write(
     request: Request,
     data: ScheduleIn,
@@ -183,7 +196,7 @@ async def _write(
     except templating.TemplateError as exc:
         raise ApiError(422, "invalid_prompt", _prompt_error(vars(exc))) from exc
     overrides = _normalise(data.session_overrides)
-    writer = request.app.state.written_by
+    writer = _writer(request)
     to_check, written_by = overrides, writer
     unchanged = False
     if schedule_id is not None:

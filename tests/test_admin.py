@@ -305,3 +305,31 @@ async def test_an_approved_proposal_write_is_a_user_write(clients, fake, token, 
     assert r.status_code == 200, r.text
     assert fake.override_checks[-1]["written_by"] == "user"
     assert await stored_by(pool, "nightly") == "user"
+
+
+@pytest.mark.parametrize(
+    ("setup", "expected"),
+    [("agent", "agent"), ("user", "user"), ("empty", "user")],
+)
+async def test_approved_proposal_counts_as_user_only_over_human_written_overrides(
+    clients, fake, token, pool, setup, expected
+):
+    # a merge patch: overrides an agent wrote earlier were never seen by the owner
+    admin, ui = clients
+    base = body(fake)
+    if setup == "agent":
+        r = await admin.post(
+            f"{BASE}/schedules", json={**base, "session_overrides": TIGHT}, headers=auth(token)
+        )
+    else:
+        stored = {**base, "session_overrides": TIGHT} if setup == "user" else base
+        r = await ui.post(f"{BASE}/schedules", json=stored)
+    sid = r.json()["id"]
+    assert await stored_by(pool, "nightly") == (None if setup == "empty" else setup)
+    h = {**auth(token), "X-Orch-Written-By": "user"}
+    r = await admin.put(
+        f"{BASE}/schedules/{sid}", json={**base, "session_overrides": {**TIGHT, **MCP}}, headers=h
+    )
+    assert r.status_code == 200, r.text
+    assert fake.override_checks[-1]["written_by"] == expected
+    assert await stored_by(pool, "nightly") == expected

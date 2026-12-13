@@ -170,7 +170,9 @@ async def _set_chain(
 
 # Sent by the orchestrator only on an owner-approved schedule proposal's PUT, which counts as a
 # human write (S-366 D3, D-1596). Its relay never forwards an inbound header, so an agent cannot
-# set it; on the ui listener every write is the user's anyway.
+# set it; on the ui listener every write is the user's anyway. The proposal is a merge patch, so
+# the header counts only over human-written or empty stored overrides (see `_write`): otherwise
+# the owner never saw the agent-written fields in the merged object.
 WRITTEN_BY_HEADER = "X-Orch-Written-By"
 
 
@@ -179,6 +181,22 @@ def _writer(request: Request) -> Literal["user", "agent"]:
     if request.headers.get(WRITTEN_BY_HEADER) == "user":
         return "user"
     return request.app.state.written_by
+
+
+def _effective_writer(
+    request: Request, stored: schedules.Schedule | None
+) -> Literal["user", "agent"]:
+    """The header's user claim holds only over empty or human-written stored overrides."""
+    writer = _writer(request)
+    if (
+        writer == "user"
+        and request.app.state.written_by != "user"
+        and stored is not None
+        and stored.session_overrides
+        and stored.session_overrides_by != "user"
+    ):
+        return "agent"
+    return writer
 
 
 async def _write(
@@ -203,6 +221,7 @@ async def _write(
         if stored is None:
             async with request.app.state.pool.connection() as conn:
                 stored = await schedules.get(conn, schedule_id)
+        writer = written_by = _effective_writer(request, stored)
         unchanged = (
             stored is not None
             and stored.session_overrides == overrides
